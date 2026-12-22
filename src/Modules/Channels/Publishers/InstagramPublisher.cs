@@ -21,7 +21,11 @@ internal sealed class InstagramPublisher(HttpClient http, IOptions<FacebookOptio
 
     /// <summary>Une vidéo (Reel) demande plus de traitement chez Instagram qu'une image.</summary>
     internal TimeSpan VideoProcessingTimeout { get; init; } = TimeSpan.FromMinutes(5);
-    internal TimeSpan PollInterval { get; init; } = TimeSpan.FromSeconds(3);
+    /// <summary>Attente entre deux questions « le média est-il prêt ? » (image). Meta limite les appels par heure.</summary>
+    internal TimeSpan PollInterval { get; init; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>Attente entre deux questions pour une vidéo (Reel), plus longue à traiter : 20 appels au plus en 5 minutes.</summary>
+    internal TimeSpan VideoPollInterval { get; init; } = TimeSpan.FromSeconds(15);
 
     public ChannelType Channel => ChannelType.Instagram;
     public ChannelType Source => ChannelType.Facebook;
@@ -132,7 +136,7 @@ internal sealed class InstagramPublisher(HttpClient http, IOptions<FacebookOptio
                                           "Image : JPEG de 320 à 1440 px de large. Vidéo : MP4 vertical de 3 à 90 secondes.");
             }
             if (DateTimeOffset.UtcNow >= deadline) return Result.Failure("Instagram traite encore l'image : réessayez dans une minute.");
-            await Task.Delay(PollInterval, ct);
+            await Task.Delay(timeout >= VideoProcessingTimeout ? VideoPollInterval : PollInterval, ct);
         }
     }
 
@@ -195,6 +199,9 @@ internal sealed class InstagramPublisher(HttpClient http, IOptions<FacebookOptio
     /// <summary>Instagram ne calcule pas les chiffres d'une publication qui a encore trop peu de vues (compte récent).</summary>
     internal const string NotEnoughViewers = "Instagram : pas encore assez de vues pour donner des chiffres.";
 
+    /// <summary>Meta limite le nombre d'appels par heure : on attend, on ne renonce pas.</summary>
+    internal const string RateLimited = "Instagram limite temporairement les appels de Hub (limite atteinte) : nouvel essai dans une heure.";
+
     internal static string? ErrorOf(JsonNode? json)
     {
         var error = json?["error"];
@@ -209,6 +216,7 @@ internal sealed class InstagramPublisher(HttpClient http, IOptions<FacebookOptio
             "10" or "200" => "Autorisations Instagram manquantes : régénérez le jeton de la page avec instagram_basic, " +
                              "instagram_content_publish et instagram_manage_insights (Canaux → Instagram → la marche à suivre), puis reconnectez." +
                              (message.Length > 0 ? $" (Instagram : {message})" : ""),
+            "4" or "17" or "32" or "613" => RateLimited,
             "9004" or "36003" => "Instagram n'a pas pu récupérer l'image : elle doit être publique, en JPEG, au format carré ou proche.",
             _ => $"Instagram : {message} (code {code}).",
         };

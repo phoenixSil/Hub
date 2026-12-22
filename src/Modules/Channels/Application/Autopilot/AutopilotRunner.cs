@@ -402,10 +402,18 @@ internal sealed class AutopilotRunner(
             : item.Angle;
         var format = CreativeFormats.Find(item.Format);
         var hook = CreativeFormats.Hooks[Random.Shared.Next(CreativeFormats.Hooks.Length)];
-        var text = await writer.SuggestAsync(new PostIdea(context.CompanyName, context.City, item.Topic, details, item.Tone, ChannelType.Facebook,
-            Technique: format?.Copy, Hook: hook), ct);
-        if (text.IsFailure) { problems.Add(text.Error!); return null; }
-        var suggestion = text.Value![0];
+        var idea = new PostIdea(context.CompanyName, context.City, item.Topic, details, item.Tone, ChannelType.Facebook,
+            Technique: format?.Copy, Hook: hook);
+        var text = await writer.SuggestAsync(idea, ct);
+        PostSuggestion suggestion;
+        if (text.IsSuccess) suggestion = text.Value![0];
+        else
+        {
+            // L'IA ne répond pas (clé refusée, panne) : texte de secours, la publication part quand même. Le problème est signalé.
+            var note = AiProblem(text.Error!);
+            if (!problems.Contains(note)) problems.Add(note);
+            suggestion = writer.Fallback(idea with { Details = item.Angle })[0];
+        }
 
         var imageUrl = item.ImageUrl;
         var visualKind = "Importée";
@@ -513,6 +521,9 @@ internal sealed class AutopilotRunner(
                 s?.Reach ?? 0, s?.Interactions ?? 0, p.Pillar, p.Format);
         }).ToList();
     }
+
+    /// <summary>Message du problème d'IA, repérable par le gardien (« IA indisponible »).</summary>
+    internal static string AiProblem(string error) => $"IA indisponible, textes de secours utilisés : {error}";
 
     private async Task NotifyAsync(int count, CancellationToken ct)
     {

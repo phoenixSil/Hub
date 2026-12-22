@@ -1,0 +1,65 @@
+name: Surveillance du site
+
+# Toutes les heures, vérifie que le site répond. S'il ne répond plus (application arrêtée dans Azure, panne),
+# un ticket « Site en panne » est ouvert : GitHub envoie un courriel au propriétaire du dépôt.
+# Quand le site répond de nouveau, le ticket est fermé tout seul. Lecture seule : aucun accès à Azure.
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  issues: write
+  contents: read
+
+concurrency:
+  group: surveillance
+  cancel-in-progress: false
+
+jobs:
+  verifier:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TITRE: "Site en panne"
+    steps:
+      - name: Le site répond ?
+        id: site
+        run: |
+          url="${{ vars.SITE_URL }}"
+          [ -n "$url" ] || url="https://${{ vars.AZURE_WEBAPP_NAME }}.azurewebsites.net"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          for i in 1 2 3; do
+            code=$(curl -s -o page.html -w "%{http_code}" --max-time 30 "$url/" || echo 000)
+            if [ "$code" = "200" ] && grep -qi "<html" page.html; then echo "ok=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+            sleep 30
+          done
+          detail="code $code"
+          grep -qi "web app is stopped" page.html 2>/dev/null && detail="$detail : l'application est ARRÊTÉE dans Azure"
+          echo "ok=false" >> "$GITHUB_OUTPUT"
+          echo "detail=$detail" >> "$GITHUB_OUTPUT"
+
+      - name: Ouvrir ou fermer le ticket
+        run: |
+          gh label create panne --color B60205 --description "Site en panne (surveillance)" 2>/dev/null || true
+          open=$(gh issue list --label panne --state open --json number -q '.[0].number')
+          if [ "${{ steps.site.outputs.ok }}" = "true" ]; then
+            if [ -n "$open" ]; then
+              gh issue comment "$open" --body "✅ Le site répond de nouveau ($(date -u '+%Y-%m-%d %H:%M UTC'))."
+              gh issue close "$open"
+            fi
+            exit 0
+          fi
+          if [ -z "$open" ]; then
+            gh issue create --title "$TITRE" --label panne --body "$(cat <<EOF
+          @${{ github.repository_owner }} le site ${{ steps.site.outputs.url }} ne répond plus (${{ steps.site.outputs.detail }}), vérifié le $(date -u '+%Y-%m-%d %H:%M UTC').
+
+          À vérifier dans le portail Azure (portal.azure.com) :
+          1. **Abonnements** : l'abonnement est-il actif ? (crédit épuisé, carte refusée ou limite de dépense : Azure arrête alors tout).
+          2. **App Services** → l'application : si elle est « Arrêtée », cliquez sur **Démarrer**.
+
+          Ce ticket se fermera tout seul dès que le site répondra.
+          EOF
+          )"
+          fi

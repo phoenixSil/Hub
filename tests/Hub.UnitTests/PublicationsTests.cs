@@ -167,6 +167,16 @@ public class PostWriterTests
     }
 
     [Fact]
+    public void Les_textes_de_secours_ne_dependent_pas_de_l_IA()
+    {
+        // Même avec une IA « disponible » (mais qui échoue), le secours donne des textes complets.
+        var fallback = new PostWriter(new FakeAi(true, "{}")).Fallback(Idea);
+        Assert.Equal(3, fallback.Count);
+        Assert.All(fallback, s => Assert.Contains("Grand ménage du printemps", s.Text));
+        Assert.Contains("IA indisponible", Hub.Modules.Channels.Application.Autopilot.AutopilotRunner.AiProblem("L'IA n'a pas pu répondre (code 401)."));
+    }
+
+    [Fact]
     public async Task Un_sujet_vide_est_refuse() =>
         Assert.True((await new PostWriter(new FakeAi(true, "{}")).SuggestAsync(Idea with { Topic = " " })).IsFailure);
 }

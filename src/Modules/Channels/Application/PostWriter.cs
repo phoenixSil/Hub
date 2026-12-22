@@ -23,6 +23,9 @@ public interface IPostWriter
 {
     bool UsesAi { get; }
     Task<Result<IReadOnlyList<PostSuggestion>>> SuggestAsync(PostIdea idea, CancellationToken ct = default);
+
+    /// <summary>Textes de secours sans IA (modèles), quand l'IA ne répond pas : la publication part quand même.</summary>
+    IReadOnlyList<PostSuggestion> Fallback(PostIdea idea);
 }
 
 /// <summary>
@@ -34,6 +37,8 @@ internal sealed class PostWriter(IAiTextGenerator ai) : IPostWriter
     public static readonly string[] Tones = ["Chaleureux", "Professionnel", "Promotionnel", "Informatif"];
 
     public bool UsesAi => ai.IsAvailable;
+
+    public IReadOnlyList<PostSuggestion> Fallback(PostIdea idea) => Templates(idea);
 
     public async Task<Result<IReadOnlyList<PostSuggestion>>> SuggestAsync(PostIdea idea, CancellationToken ct = default)
     {
