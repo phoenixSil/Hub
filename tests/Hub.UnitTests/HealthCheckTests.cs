@@ -59,6 +59,15 @@ public class HealthCheckTests
             "7 publication(s) préparée(s).", true, Now.AddHours(-5), Now));
     }
 
+    [Fact]
+    public void Le_bilan_apparait_sur_le_voyant_du_calendrier()
+    {
+        var google = MarketingHealth.FromSystem(new SystemIssue("connexion:GoogleBusiness", "Google Business ne publie plus."));
+        Assert.Equal((HealthLevel.Error, HealthAction.OpenChannels), (google.Level, google.Action));
+        Assert.Equal(HealthAction.Retry, MarketingHealth.FromSystem(new SystemIssue("ia", "x")).Action);
+        Assert.Equal(HealthLevel.Warning, MarketingHealth.FromSystem(new SystemIssue("silence", "x")).Level);
+    }
+
     [Theory]
     [InlineData("4")]
     [InlineData("17")]

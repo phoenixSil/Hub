@@ -206,8 +206,9 @@ internal sealed class MarketingCalendar(
         var plan = await db.MarketingPlans.AsNoTracking().FirstOrDefaultAsync(p => p.Status == PlanStatus.Active, ct);
         var connected = await db.Channels.AsNoTracking().Where(c => c.SettingsJson != null).Select(c => c.Type).ToListAsync(ct);
         var since = now.AddDays(-7);
-        var failed = await db.Posts.CountAsync(p => p.Status == PostStatus.Failed && p.ScheduledAt >= since, ct);
+        var failed = await db.Posts.CountAsync(p => (p.Status == PostStatus.Failed || p.Status == PostStatus.PartiallyPublished) && p.ScheduledAt >= since, ct);
         var expired = await db.Posts.CountAsync(p => p.Status == PostStatus.Expired && p.ScheduledAt >= since, ct);
+        var system = await HealthCheck.EvaluateAsync(db, settings, now, ct);
         return MarketingHealth.Evaluate(new MarketingHealthInput(
             HasPlan: plan is not null,
             AutopilotEnabled: settings?.Enabled ?? false,
@@ -215,7 +216,7 @@ internal sealed class MarketingCalendar(
             LastRunSummary: settings?.LastRunSummary,
             InsightsNote: plan?.InsightsNote,
             FailedThisWeek: failed,
-            ExpiredThisWeek: expired));
+            ExpiredThisWeek: expired)).Concat(system.Select(MarketingHealth.FromSystem)).ToList();
     }
 }
 
@@ -244,13 +245,22 @@ public static class MarketingHealth
         else if (!i.AutopilotEnabled)
             issues.Add(new(HealthLevel.Warning, "La campagne est en cours mais la préparation automatique est en pause.", "Reprendre", HealthAction.ResumeAutopilot));
         if (i.FailedThisWeek > 0)
-            issues.Add(new(HealthLevel.Error, $"{i.FailedThisWeek} publication(s) n'ont pas pu partir cette semaine.", "Voir", HealthAction.OpenPosts));
+            issues.Add(new(HealthLevel.Error, $"{i.FailedThisWeek} publication(s) ne sont pas parties sur tous leurs réseaux cette semaine.", "Voir", HealthAction.OpenPosts));
         if (i.ExpiredThisWeek > 0)
             issues.Add(new(HealthLevel.Warning, $"{i.ExpiredThisWeek} publication(s) ne sont pas parties faute de validation.", "Voir", HealthAction.OpenPosts));
         if (!string.IsNullOrWhiteSpace(i.InsightsNote))
             issues.Add(new(HealthLevel.Warning, "Chiffres des réseaux incomplets : " + i.InsightsNote, "Vérifier la connexion", HealthAction.OpenChannels));
         return issues;
     }
+
+    /// <summary>Un problème du bilan de santé (gardien) sur le voyant, avec le bouton qui aide à le régler.</summary>
+    public static HealthIssue FromSystem(SystemIssue issue) => issue.Key switch
+    {
+        var k when k.StartsWith("connexion:", StringComparison.Ordinal) => new(HealthLevel.Error, issue.Message, "Ouvrir Canaux", HealthAction.OpenChannels),
+        var k when k.StartsWith("limite:", StringComparison.Ordinal) => new(HealthLevel.Warning, issue.Message, "Voir", HealthAction.OpenPosts),
+        "ia" => new(HealthLevel.Error, issue.Message, "Réessayer", HealthAction.Retry),
+        _ => new(HealthLevel.Warning, issue.Message, "Voir", HealthAction.OpenPosts),
+    };
 }
 
 public static class CalendarLogic

@@ -1,4 +1,5 @@
 using Hub.Modules.Channels.Domain;
+using Microsoft.EntityFrameworkCore;
 
 namespace Hub.Modules.Channels.Application.Marketing;
 
@@ -6,7 +7,7 @@ namespace Hub.Modules.Channels.Application.Marketing;
 public sealed record ChannelLastSend(ChannelType Channel, bool Succeeded, string? Error, int Attempts, DateTimeOffset At);
 
 /// <summary>Un problème qui empêche le marketing de tourner, avec ce qu'il faut faire.</summary>
-public sealed record HealthIssue(string Key, string Message);
+public sealed record SystemIssue(string Key, string Message);
 
 /// <summary>
 /// Bilan de santé du marketing (sans accès aux données, testable) : connexions expirées, limite d'appels,
@@ -17,10 +18,10 @@ public static class HealthCheck
     /// <summary>Sans publication partie depuis ce délai (pilote actif), quelque chose bloque.</summary>
     public static readonly TimeSpan SilenceAfter = TimeSpan.FromDays(2);
 
-    public static IReadOnlyList<HealthIssue> Evaluate(IReadOnlyList<ChannelLastSend> lastSends, string? lastRunSummary, bool autopilotOn,
+    public static IReadOnlyList<SystemIssue> Evaluate(IReadOnlyList<ChannelLastSend> lastSends, string? lastRunSummary, bool autopilotOn,
         DateTimeOffset? lastPublishedAt, DateTimeOffset now)
     {
-        var issues = new List<HealthIssue>();
+        var issues = new List<SystemIssue>();
 
         // 1. Réseaux dont le dernier envoi a échoué pour de bon (connexion expirée, permission) ou qui limitent les appels.
         foreach (var send in lastSends.Where(s => !s.Succeeded))
@@ -58,6 +59,23 @@ public static class HealthCheck
                 "vérifiez le calendrier (publications à approuver ?) et les connexions dans Canaux."));
         }
         return issues;
+    }
+
+    /// <summary>Le bilan, à partir de la base : dernier envoi de chaque réseau (14 jours), dernière préparation, dernière publication.</summary>
+    public static async Task<IReadOnlyList<SystemIssue>> EvaluateAsync(ChannelsDbContext db, AutopilotSettings? settings, DateTimeOffset now, CancellationToken ct)
+    {
+        var since = now.AddDays(-14);
+        var sends = await db.PostTargets.AsNoTracking()
+            .Where(t => t.UpdatedAt >= since && (t.Status == PostTargetStatus.Published || t.Status == PostTargetStatus.Failed))
+            .Select(t => new { t.Channel, t.Status, t.Error, t.Attempts, t.UpdatedAt })
+            .ToListAsync(ct);
+        var last = sends.GroupBy(t => t.Channel)
+            .Select(g => g.OrderByDescending(t => t.UpdatedAt).First())
+            .Select(t => new ChannelLastSend(t.Channel, t.Status == PostTargetStatus.Published, t.Error, t.Attempts, t.UpdatedAt))
+            .ToList();
+        var lastPublished = await db.PostTargets.AsNoTracking().Where(t => t.Status == PostTargetStatus.Published)
+            .MaxAsync(t => (DateTimeOffset?)t.PublishedAt, ct);
+        return Evaluate(last, settings?.LastRunSummary, settings?.Enabled == true, lastPublished, now);
     }
 
     private static string Name(ChannelType channel) => channel switch

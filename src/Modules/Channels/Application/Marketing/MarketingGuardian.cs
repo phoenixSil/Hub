@@ -250,7 +250,7 @@ internal sealed class MarketingGuardian(
 
         // 11. Bilan de santé : ce que les relances ne règlent pas (connexion expirée, limite d'appels, IA refusée, plus rien qui part).
         //     Chaque problème est noté et envoyé par courriel une fois par jour, mais compté à chaque vérification tant qu'il dure.
-        var health = await HealthAsync(db, settings, now, ct);
+        var health = await HealthCheck.EvaluateAsync(db, settings, now, ct);
         var stillOpen = 0;
         foreach (var issue in health)
         {
@@ -278,22 +278,6 @@ internal sealed class MarketingGuardian(
         var lines = entries.Where(e => e.Kind != Check).Select(e => e.Message).ToList();
         if (lines.Count > 0) logger.LogInformation("Gardien : {Lines}", string.Join(" | ", lines));
         return new GuardianReport(now, fixedCount, needsAction, lines);
-    }
-
-    private static async Task<IReadOnlyList<HealthIssue>> HealthAsync(ChannelsDbContext db, AutopilotSettings? settings, DateTimeOffset now, CancellationToken ct)
-    {
-        var since = now.AddDays(-14);
-        var sends = await db.PostTargets.AsNoTracking()
-            .Where(t => t.UpdatedAt >= since && (t.Status == PostTargetStatus.Published || t.Status == PostTargetStatus.Failed))
-            .Select(t => new { t.Channel, t.Status, t.Error, t.Attempts, t.UpdatedAt })
-            .ToListAsync(ct);
-        var last = sends.GroupBy(t => t.Channel)
-            .Select(g => g.OrderByDescending(t => t.UpdatedAt).First())
-            .Select(t => new ChannelLastSend(t.Channel, t.Status == PostTargetStatus.Published, t.Error, t.Attempts, t.UpdatedAt))
-            .ToList();
-        var lastPublished = await db.PostTargets.AsNoTracking().Where(t => t.Status == PostTargetStatus.Published)
-            .MaxAsync(t => (DateTimeOffset?)t.PublishedAt, ct);
-        return HealthCheck.Evaluate(last, settings?.LastRunSummary, settings?.Enabled == true, lastPublished, now);
     }
 
     /// <summary>Un courriel seulement quand il faut agir, au plus un par jour.</summary>

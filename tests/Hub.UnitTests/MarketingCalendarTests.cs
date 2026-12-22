@@ -47,7 +47,7 @@ public class MarketingCalendarTests
         var retry = Assert.Single(bad, i => i.Action == HealthAction.Retry);
         Assert.Contains("Réponse de l'IA incomplète", retry.Message);
         Assert.Contains(bad, i => i.Message.Contains("faute de validation"));
-        Assert.Contains(bad, i => i.Message.Contains("n'ont pas pu partir"));
+        Assert.Contains(bad, i => i.Message.Contains("ne sont pas parties"));
 
         var paused = MarketingHealth.Evaluate(new MarketingHealthInput(true, false, [ChannelType.Instagram], null, null, 0, 0));
         Assert.Equal(HealthAction.ResumeAutopilot, Assert.Single(paused).Action);
