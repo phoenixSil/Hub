@@ -75,7 +75,7 @@ public class HealthCheckTests
     [InlineData("613")]
     public void Instagram_reconnait_la_limite_d_appels(string code)
     {
-        var error = InstagramPublisher.ErrorOf(JsonNode.Parse($$"""{"error":{"code":{{code}},"message":"Application request limit reached"}}"""));
+        var error = InstagramPublisher.ErrorOf(JsonNode.Parse("{\"error\":{\"code\":" + code + ",\"message\":\"Application request limit reached\"}}"));
         Assert.Equal(InstagramPublisher.RateLimited, error);
         Assert.True(RetryPolicy.IsRateLimited(error));
         Assert.False(RetryPolicy.IsPermanent(error));
