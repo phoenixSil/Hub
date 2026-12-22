@@ -33,9 +33,26 @@ public static class RetryPolicy
     /// <summary>Délai avant la tentative suivante : 30 min après la 1re, 2 h après la 2e.</summary>
     public static TimeSpan Delay(int attempts) => attempts <= 1 ? TimeSpan.FromMinutes(30) : TimeSpan.FromHours(2);
 
-    /// <summary>Vrai quand ce réseau en échec doit être relancé maintenant.</summary>
+    /// <summary>Le réseau limite les appels pour un moment (« request limit », code 4, 17, 32, 613).</summary>
+    public static bool IsRateLimited(string? error) =>
+        error is not null && (error.Contains("limite temporairement", StringComparison.OrdinalIgnoreCase)
+            || error.Contains("request limit", StringComparison.OrdinalIgnoreCase)
+            || error.Contains("(code 4)", StringComparison.Ordinal) || error.Contains("(#4)", StringComparison.Ordinal)
+            || error.Contains("(code 17)", StringComparison.Ordinal) || error.Contains("(code 32)", StringComparison.Ordinal)
+            || error.Contains("(code 613)", StringComparison.Ordinal));
+
+    /// <summary>Tentatives au plus quand le réseau limite les appels : on réessaie chaque heure pendant une demi-journée.</summary>
+    public const int MaxRateLimitedAttempts = 12;
+
+    /// <summary>Vrai quand ce réseau en échec doit être relancé maintenant. Limite d'appels : une heure d'attente au moins.</summary>
     public static bool ShouldRetry(int attempts, DateTimeOffset lastAttempt, string? error, DateTimeOffset now, TimeSpan? delay = null) =>
-        attempts < MaxAttempts && !IsPermanent(error) && now - lastAttempt >= (delay ?? Delay(attempts));
+        IsRateLimited(error)
+            ? attempts < MaxRateLimitedAttempts && now - lastAttempt >= TimeSpan.FromHours(1)
+            : attempts < MaxAttempts && !IsPermanent(error) && now - lastAttempt >= (delay ?? Delay(attempts));
+
+    /// <summary>Vrai quand une relance automatique n'aura plus lieu (erreur définitive ou trop d'essais).</summary>
+    public static bool IsStuck(int attempts, string? error) =>
+        IsRateLimited(error) ? attempts >= MaxRateLimitedAttempts : IsPermanent(error) || attempts >= MaxAttempts;
 }
 
 /// <summary>Résultat d'une vérification du gardien.</summary>
@@ -104,7 +121,7 @@ internal sealed class MarketingGuardian(
             if (targets.Count == 0) continue;
             var delay = options.Value.RetryDelayMinutes is { } m ? TimeSpan.FromMinutes(m) : (TimeSpan?)null;
             var retry = targets.Where(t => RetryPolicy.ShouldRetry(t.Attempts, t.UpdatedAt, t.Error, now, delay)).ToList();
-            var stuck = targets.Where(t => RetryPolicy.IsPermanent(t.Error) || t.Attempts >= RetryPolicy.MaxAttempts).ToList();
+            var stuck = targets.Where(t => RetryPolicy.IsStuck(t.Attempts, t.Error)).ToList();
 
             if (retry.Count > 0)
             {
@@ -231,7 +248,20 @@ internal sealed class MarketingGuardian(
         if (sync.Recorded > 0)
             Log("Décisions", $"{sync.Recorded} publication(s) ajoutée(s) au journal des décisions.", true);
 
-        var needsAction = entries.Count(e => !e.Success);
+        // 11. Bilan de santé : ce que les relances ne règlent pas (connexion expirée, limite d'appels, IA refusée, plus rien qui part).
+        //     Chaque problème est noté et envoyé par courriel une fois par jour, mais compté à chaque vérification tant qu'il dure.
+        var health = await HealthAsync(db, settings, now, ct);
+        var stillOpen = 0;
+        foreach (var issue in health)
+        {
+            var marker = $"[{issue.Key}] ";
+            if (await db.MaintenanceEntries.AnyAsync(e => e.Kind == "Sante" && e.Message.StartsWith(marker) && e.At >= now.AddHours(-24), ct))
+                stillOpen++;
+            else
+                Log("Sante", marker + issue.Message, false);
+        }
+
+        var needsAction = entries.Count(e => !e.Success) + stillOpen;
         var fixedCount = entries.Count(e => e.Success);
         entries.Add(new MaintenanceEntry
         {
@@ -244,10 +274,26 @@ internal sealed class MarketingGuardian(
         db.MaintenanceEntries.AddRange(markers);
         await db.SaveChangesAsync(ct);
 
-        if (needsAction > 0) await AlertAsync(db, entries.Where(e => !e.Success && e.Kind != Check).ToList(), dayStart, ct);
+        if (entries.Any(e => !e.Success && e.Kind != Check)) await AlertAsync(db, entries.Where(e => !e.Success && e.Kind != Check).ToList(), dayStart, ct);
         var lines = entries.Where(e => e.Kind != Check).Select(e => e.Message).ToList();
         if (lines.Count > 0) logger.LogInformation("Gardien : {Lines}", string.Join(" | ", lines));
         return new GuardianReport(now, fixedCount, needsAction, lines);
+    }
+
+    private static async Task<IReadOnlyList<HealthIssue>> HealthAsync(ChannelsDbContext db, AutopilotSettings? settings, DateTimeOffset now, CancellationToken ct)
+    {
+        var since = now.AddDays(-14);
+        var sends = await db.PostTargets.AsNoTracking()
+            .Where(t => t.UpdatedAt >= since && (t.Status == PostTargetStatus.Published || t.Status == PostTargetStatus.Failed))
+            .Select(t => new { t.Channel, t.Status, t.Error, t.Attempts, t.UpdatedAt })
+            .ToListAsync(ct);
+        var last = sends.GroupBy(t => t.Channel)
+            .Select(g => g.OrderByDescending(t => t.UpdatedAt).First())
+            .Select(t => new ChannelLastSend(t.Channel, t.Status == PostTargetStatus.Published, t.Error, t.Attempts, t.UpdatedAt))
+            .ToList();
+        var lastPublished = await db.PostTargets.AsNoTracking().Where(t => t.Status == PostTargetStatus.Published)
+            .MaxAsync(t => (DateTimeOffset?)t.PublishedAt, ct);
+        return HealthCheck.Evaluate(last, settings?.LastRunSummary, settings?.Enabled == true, lastPublished, now);
     }
 
     /// <summary>Un courriel seulement quand il faut agir, au plus un par jour.</summary>
